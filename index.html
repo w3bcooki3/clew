@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -145,6 +146,9 @@ button{cursor:pointer;background:none;border:none;padding:0;text-align:left;colo
 .ent[data-k=md5] u,.ent[data-k=sha1] u,.ent[data-k=sha256] u{color:var(--accent)}
 .ent[data-k=cve] u{color:var(--bad)}
 .ent[data-k=file] u,.ent[data-k=path] u,.ent[data-k=regkey] u,.ent[data-k=account] u{color:var(--warn)}
+.ent i.new{font-style:normal;font-size:.7rem;color:var(--dim)}
+.ent i.hit{font-style:normal;font-size:.7rem;color:var(--accent);font-weight:700}
+.ent.seen{border-color:var(--accent);background:var(--accent-soft)}
 .ent.on{background:var(--accent-soft);border-color:var(--accent);color:var(--text);font-weight:600}
 .ent .rm{color:var(--dim);font-size:1rem;line-height:1;padding:0 2px}
 .ent .rm:hover{color:var(--bad)}
@@ -181,6 +185,28 @@ button{cursor:pointer;background:none;border:none;padding:0;text-align:left;colo
   border-radius:99px;padding:2px 8px;white-space:nowrap}
 .tagx.t{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);font-weight:600}
 .tagx.warn{color:var(--bad);border-color:var(--bad);font-weight:600}
+.tagx.ok{color:var(--good);border-color:var(--good);font-weight:600}
+
+/* overview */
+.ov{padding:16px;display:flex;flex-direction:column;gap:14px}
+.ovgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.stat b{display:block;font-size:1.7rem;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
+.stat span{display:block;font-size:.82rem;color:var(--muted);margin-top:2px}
+.stat.act{cursor:pointer}
+.stat.act:hover{border-color:var(--accent);background:var(--accent-soft)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.panel h5{margin:0 0 10px;font-size:.88rem;font-weight:700}
+.qrow{display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px solid var(--hair);font-size:.9rem}
+.qrow:last-child{border-bottom:none}
+.qrow span{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.qrow .mk{flex:0 0 auto;font-size:.95rem}
+.bararea{display:flex;align-items:flex-end;gap:2px;height:52px;margin-top:4px}
+.bararea div{flex:1 1 0;background:var(--accent);border-radius:2px 2px 0 0;min-height:2px;opacity:.8}
+.bararea div:hover{opacity:1}
+.axis{display:flex;justify-content:space-between;font-size:.74rem;color:var(--dim);margin-top:5px}
+.prog{height:7px;background:var(--raised);border-radius:99px;overflow:hidden;margin-top:8px}
+.prog div{height:100%;background:var(--good);border-radius:99px}
 
 /* indicator table */
 .tbl{width:100%;border-collapse:collapse;font-size:.87rem}
@@ -284,10 +310,12 @@ kbd{font-family:var(--mono);font-size:.76rem;background:var(--sunk);border:1px s
       <button class="clr" id="qClr" title="Clear search" hidden>✕</button>
     </div>
     <nav class="views" id="views">
+      <button class="vb" data-view="overview" aria-current="false">Overview</button>
       <button class="vb" data-view="timeline" aria-current="true">Timeline<b id="nTl"></b></button>
       <button class="vb" data-view="indicators" aria-current="false">Indicators<b id="nInd"></b></button>
       <button class="vb" data-view="export" aria-current="false">Export</button>
     </nav>
+    <button class="ib" id="palBtn" title="Jump to anything (Ctrl+K)">⌘K</button>
     <button class="ib mono" id="zoneBtn" title="Time zones" style="font-size:.8rem"></button>
     <button class="ib" id="dispBtn" title="Theme and text size">Aa</button>
     <span class="flag" id="saveFlag">saved</span>
@@ -360,7 +388,8 @@ function dispDlg(){
     </div>
     <footer><button class="btn go" data-do="dclose">Done</button></footer>`);
 }
-const UI={view:'timeline',q:'',types:new Set(),tags:new Set(),host:null,source:null,
+const PAGE=250;
+const UI={view:'timeline',q:'',types:new Set(),tags:new Set(),host:null,source:null,window:PAGE,
           pivot:null,flagged:false,sel:null,selKind:null,capOpen:false};
 let killed=null,saveT=null,toastT=null,editT=null;
 
@@ -517,6 +546,34 @@ function fmtGap(ms){
 /* ==========================================================================
    Data
    ========================================================================== */
+/* ---------- derived-data cache ----------
+   Indexes are rebuilt only when items actually change, not once per
+   render pass. `rev` is bumped by markDirty and by any mutation. */
+let rev=0, cache={rev:-1,caseId:null};
+const bump=()=>{rev++;};
+function derived(){
+  if(cache.rev===rev&&cache.caseId===DB.active) return cache;
+  const items=caseItems();
+  cache={rev,caseId:DB.active,items,
+    ents:entIndex(items),
+    tags:countBy(items,i=>i.tags),
+    hosts:countBy(items,i=>i.host),
+    sources:countBy(items,i=>i.source),
+    typeCounts:TYPES.reduce((a,[k])=>(a[k]=0,a),{}),
+    flagged:0};
+  for(const i of items){ cache.typeCounts[i.type]=(cache.typeCounts[i.type]||0)+1; if(i.flag) cache.flagged++; }
+  return cache;
+}
+/* lowercase search blob, cached per item and invalidated on edit */
+function haystack(it){
+  if(it._hay===undefined||it._hayAt!==it.updated){
+    it._hay=[it.title,it.body,it.host,it.source,it.tsRaw,it.answer,
+             it.tags.join(' '),it.ents.map(e=>e.v).join(' ')].join(' ').toLowerCase();
+    it._hayAt=it.updated;
+  }
+  return it._hay;
+}
+
 const theCase=()=>DB.cases.find(c=>c.id===DB.active)||null;
 const caseItems=()=>DB.items.filter(i=>i.caseId===DB.active);
 const byId=id=>DB.items.find(i=>i.id===id)||null;
@@ -535,6 +592,7 @@ function normalize(it){
     tsRaw:it.tsRaw||'',tsZone,
     ts:it.ts!=null?it.ts:parseTime(it.tsRaw,tsZone==='explicit'?undefined:tsZone),
     source:it.source||'',host:it.host||'',flag:!!it.flag,tags,
+    answer:it.answer||'',
     ents:Array.isArray(it.ents)?it.ents:extract(it.body||''),
     links:Array.isArray(it.links)?it.links:[],
     created:it.created||Date.now(),updated:it.updated||Date.now()
@@ -547,14 +605,19 @@ function passes(it){
   if(UI.source&&(it.source||'').toLowerCase()!==UI.source.toLowerCase()) return false;
   if(UI.tags.size&&!it.tags.some(t=>UI.tags.has(t))) return false;
   if(UI.pivot&&!it.ents.some(e=>e.k+':'+e.v===UI.pivot)) return false;
-  if(UI.q){
-    const q=UI.q.toLowerCase();
-    const hay=[it.title,it.body,it.host,it.source,it.tsRaw,it.tags.join(' '),it.ents.map(e=>e.v).join(' ')].join(' ').toLowerCase();
-    if(!hay.includes(q)) return false;
-  }
+  if(UI.q){ if(!haystack(it).includes(UI.q.toLowerCase())) return false; }
   return true;
 }
 const shown=()=>caseItems().filter(passes);
+/* The filtered+sorted list is recomputed on every keypress, filter change
+   and selection move. Key it on the filter state so it's built once. */
+let visCache={key:null,list:[]};
+function visible(){
+  const key=[rev,DB.active,UI.q,UI.flagged,UI.host,UI.source,UI.pivot,
+             [...UI.types].sort().join(','),[...UI.tags].sort().join(',')].join('\u0001');
+  if(visCache.key!==key) visCache={key,list:sortItems(shown())};
+  return visCache.list;
+}
 const sortItems=l=>l.slice().sort((a,b)=>{
   if(a.ts&&b.ts) return a.ts-b.ts;
   if(a.ts) return -1; if(b.ts) return 1;
@@ -579,6 +642,7 @@ const anyFilter=()=>UI.types.size||UI.tags.size||UI.host||UI.source||UI.pivot||U
 
 /* ---------- persistence ---------- */
 function markDirty(){
+  bump();
   const f=$('saveFlag'); f.textContent='saving…'; f.className='flag mono';
   clearTimeout(saveT);
   saveT=setTimeout(async()=>{
@@ -600,39 +664,41 @@ function toast(msg,label,fn){
    Render
    ========================================================================== */
 function renderAll(){ renderBar(); renderRail(); renderCapture(); renderMid(); renderDetail(); }
-function renderLight(){ renderBar(); renderRail(); renderMid(); }   // never touches detail inputs
+function renderLight(){ renderBar(); renderRail(); renderMid(); }
+function refilter(){ UI.window=PAGE; renderLight(); }   // never touches detail inputs
 
 function renderBar(){
   const sel=$('caseSel');
   const want=DB.cases.map(c=>`<option value="${c.id}"${c.id===DB.active?' selected':''}>${esc(c.name)}</option>`).join('');
   if(sel.innerHTML!==want) sel.innerHTML=want;
-  $('nTl').textContent=caseItems().length;
-  $('nInd').textContent=entIndex(caseItems()).size;
+  const D=derived();
+  $('nTl').textContent=D.items.length;
+  $('nInd').textContent=D.ents.size;
   document.querySelectorAll('.vb').forEach(b=>b.setAttribute('aria-current',String(b.dataset.view===UI.view)));
   $('zoneBtn').textContent=zoneAbbr(Date.now(),dispTZ());
   $('zoneBtn').title='Times shown in '+dispTZ()+' — click to change';
   $('qClr').hidden=!UI.q;
-  $('det').hidden = UI.view==='export';
+  const solo = UI.view==='export'||UI.view==='overview';
+  $('det').hidden = solo;
 }
 
 function renderRail(){
-  const items=caseItems();
-  const eidx=entIndex(items);
-  const top=[...eidx.values()].sort((a,b)=>b.items.length-a.items.length||a.v.localeCompare(b.v)).slice(0,14);
+  const D=derived(), items=D.items;
+  const top=[...D.ents.values()].sort((a,b)=>b.items.length-a.items.length||a.v.localeCompare(b.v)).slice(0,14);
   let h='<h4>Kind</h4><div class="pills">';
   for(const [k,l] of TYPES)
-    h+=`<button class="pill" data-do="ftype" data-v="${k}" aria-pressed="${UI.types.has(k)}">${l}<i>${items.filter(i=>i.type===k).length}</i></button>`;
-  h+=`<button class="pill" data-do="fflag" aria-pressed="${UI.flagged}">⚑ Flagged<i>${items.filter(i=>i.flag).length}</i></button></div>`;
+    h+=`<button class="pill" data-do="ftype" data-v="${k}" aria-pressed="${UI.types.has(k)}">${l}<i>${D.typeCounts[k]||0}</i></button>`;
+  h+=`<button class="pill" data-do="fflag" aria-pressed="${UI.flagged}">⚑ Flagged<i>${D.flagged}</i></button></div>`;
 
-  const tags=countBy(items,i=>i.tags);
+  const tags=D.tags;
   h+='<h4>Tags</h4>';
   if(!tags.length) h+='<div class="none">none yet</div>';
   else{ h+='<div class="pills">';
     for(const [t,n] of tags.slice(0,20)) h+=`<button class="pill" data-do="ftag" data-v="${esc(t)}" aria-pressed="${UI.tags.has(t)}">${esc(t)}<i>${n}</i></button>`;
     h+='</div>'; }
 
-  for(const [label,key,f] of [['Hosts','host',i=>i.host],['Sources','source',i=>i.source]]){
-    const rows=countBy(items,f);
+  for(const [label,key,f] of [['Hosts','host','hosts'],['Sources','source','sources']]){
+    const rows=D[f];
     h+=`<h4>${label}</h4>`;
     if(!rows.length) h+='<div class="none">none yet</div>';
     else for(const [v,n] of rows.slice(0,12))
@@ -650,7 +716,7 @@ function renderRail(){
 
 function renderCapture(){
   const c=$('cap');
-  if(UI.view==='export'){ c.hidden=true; return; }
+  if(UI.view==='export'||UI.view==='overview'){ c.hidden=true; return; }
   c.hidden=false;
   if(!UI.capOpen){
     c.innerHTML=`<button class="capshut" data-do="capopen"><b>+</b>Record something<em>N</em></button>`;
@@ -671,6 +737,7 @@ Indicators come out automatically."></textarea>
       <input id="capHost" placeholder="host">
       <input id="capTags" placeholder="tags">
       <button class="btn go" data-do="capsave">Record</button>
+      <button class="btn" data-do="capsplit" title="Make one record per line — good for pasting a block of log">Split lines</button>
       <button class="btn" data-do="capclose">Close</button>
       <span class="tip"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>
     </div></div>`;
@@ -680,16 +747,28 @@ Indicators come out automatically."></textarea>
   $('capZone').value=draft.zone||srcTZ();
   renderFound();
 }
+/* As you paste, say which indicators you have already seen and where.
+   This is the moment correlation is cheapest — before the record exists. */
 function renderFound(){
   const el=$('capFound'); if(!el) return;
   const ents=extract($('capBody')?$('capBody').value:'');
-  el.innerHTML=ents.length
-    ? `<span class="eyebrow" style="margin-right:3px">found</span>`+ents.slice(0,20).map(e=>`<span class="ent" data-k="${e.k}"><u>${e.k}</u><s>${esc(e.v)}</s></span>`).join('')
-    : '';
+  if(!ents.length){ el.innerHTML=''; return; }
+  const known=derived().ents;
+  let hits=0;
+  const chips=ents.slice(0,20).map(e=>{
+    const seen=known.get(e.k+':'+e.v);
+    if(!seen) return `<span class="ent" data-k="${e.k}"><u>${e.k}</u><s>${esc(e.v)}</s><i class="new">new</i></span>`;
+    hits++;
+    const hosts=[...new Set(seen.items.map(i=>i.host).filter(Boolean))];
+    return `<button class="ent seen" data-k="${e.k}" data-do="peek" data-v="${esc(e.k+':'+e.v)}"
+      title="Already in ${seen.items.length} record${seen.items.length===1?'':'s'}${hosts.length?' · '+esc(hosts.join(', ')):''}">
+      <u>${e.k}</u><s>${esc(e.v)}</s><i class="hit">seen ${seen.items.length}×</i></button>`;
+  }).join('');
+  el.innerHTML=`<span class="eyebrow" style="margin-right:3px">${hits?hits+' already known':'all new'}</span>`+chips;
 }
 
 function pivotBar(){
-  if(!UI.pivot||UI.view==='export') return '';
+  if(!UI.pivot||UI.view==='export'||UI.view==='overview') return '';
   const [k,...r]=UI.pivot.split(':'); const v=r.join(':');
   const hits=caseItems().filter(i=>i.ents.some(e=>e.k+':'+e.v===UI.pivot));
   const co=new Map();
@@ -716,6 +795,7 @@ function rowHTML(it){
   if(it.source) bits.push(`<span class="tagx">${esc(it.source)}</span>`);
   for(const t of it.tags.slice(0,4)) bits.push(`<span class="tagx t">#${esc(t)}</span>`);
   if(it.ents.length) bits.push(`<span class="tagx">${it.ents.length} ind</span>`);
+  if(it.type==='lead') bits.push(it.answer?`<span class="tagx ok">✔ ${esc(it.answer.slice(0,40))}</span>`:`<span class="tagx warn">open</span>`);
   if(it.tsRaw&&!it.ts) bits.push(`<span class="tagx warn">unparsed time</span>`);
   return `<button class="row${it.flag?' flagged':''}" data-k="${it.type}" data-do="sel" data-id="${it.id}" aria-selected="${UI.sel===it.id&&UI.selKind==='item'}">
     <span class="when">${it.ts?fmtClock(it.ts):'—'}</span>
@@ -725,16 +805,99 @@ function rowHTML(it){
     ${bits.length?`<span class="s">${bits.join('')}</span>`:''}</span></button>`;
 }
 
+function overviewHTML(){
+  const all=caseItems();
+  const c=theCase()||{};
+  if(!all.length) return `<div class="empty"><b>Nothing yet</b>Press <kbd>N</kbd> to record the first thing you find.</div>`;
+  const leads=all.filter(i=>i.type==='lead');
+  const open=leads.filter(i=>!i.answer);
+  const done=leads.length-open.length;
+  const idx=entIndex(all);
+  const timed=all.filter(i=>i.ts).sort((a,b)=>a.ts-b.ts);
+  const hosts=countBy(all,i=>i.host), srcs=countBy(all,i=>i.source);
+  const unparsed=all.filter(i=>i.tsRaw&&!i.ts).length;
+  const untagged=all.filter(i=>!i.tags.length).length;
+
+  let hist='';
+  if(timed.length>1){
+    const a=timed[0].ts,b=timed[timed.length-1].ts,span=Math.max(1,b-a),N=28;
+    const buckets=new Array(N).fill(0);
+    for(const i of timed) buckets[Math.min(N-1,Math.floor((i.ts-a)/span*N))]++;
+    const mx=Math.max(...buckets);
+    hist=`<div class="panel"><h5>When things happened</h5>
+      <div class="bararea">${buckets.map(v=>`<div style="height:${Math.round(v/mx*100)}%" title="${v} record${v===1?'':'s'}"></div>`).join('')}</div>
+      <div class="axis"><span>${esc(fmtFull(a))}</span><span>${esc(fmtFull(b))}</span></div></div>`;
+  }
+  const topEnts=[...idx.values()].sort((a,b)=>b.items.length-a.items.length).slice(0,8);
+
+  return `<div class="ov">
+    <div class="ovgrid">
+      <div class="stat act" data-do="ovall"><b>${all.length}</b><span>records</span></div>
+      <div class="stat act" data-do="ovind"><b>${idx.size}</b><span>indicators</span></div>
+      <div class="stat act" data-do="ovopen"><b>${open.length}</b><span>open questions</span></div>
+      <div class="stat act" data-do="ovflag"><b>${all.filter(i=>i.flag).length}</b><span>flagged</span></div>
+      <div class="stat"><b>${hosts.length}</b><span>hosts</span></div>
+      <div class="stat"><b>${srcs.length}</b><span>sources</span></div>
+    </div>
+    ${leads.length?`<div class="panel"><h5>Questions — ${done} of ${leads.length} answered</h5>
+      <div class="prog"><div style="width:${Math.round(done/leads.length*100)}%"></div></div>
+      <div style="margin-top:10px">${leads.slice(0,10).map(l=>
+        `<button class="qrow" data-do="sel" data-id="${l.id}" style="width:100%">
+          <span class="mk">${l.answer?'✔':'○'}</span><span>${esc(l.title||'untitled')}</span>
+          ${l.answer?`<small style="color:var(--good);font-family:var(--mono);font-size:.78rem">${esc(l.answer.slice(0,28))}</small>`:''}</button>`).join('')}</div></div>`:''}
+    ${hist}
+    ${topEnts.length?`<div class="panel"><h5>Most connected indicators</h5><div class="wrap">
+      ${topEnts.map(e=>`<button class="ent" data-k="${e.k}" data-do="pivot" data-v="${esc(e.id)}"><u>${e.k}</u><s>${esc(e.v)}</s><i style="font-style:normal;color:var(--dim);font-size:.74rem">×${e.items.length}</i></button>`).join('')}
+    </div></div>`:''}
+    ${(()=>{
+      /* Things that quietly go unnoticed: indicators that tie records
+         together but were never opened, and records connected to nothing. */
+      const bridges=[...idx.values()]
+        .map(e=>({e,hosts:new Set(e.items.map(i=>i.host).filter(Boolean))}))
+        .filter(x=>x.e.items.length>1)
+        .sort((a,b)=>(b.hosts.size-a.hosts.size)||(b.e.items.length-a.e.items.length))
+        .slice(0,6);
+      const lonely=all.filter(i=>i.ents.length&&sharesWith(i,1).length===0&&!(i.links||[]).length).length;
+      if(!bridges.length&&!lonely) return '';
+      return `<div class="panel"><h5>Worth a second look</h5>
+        ${bridges.length?`<div style="font-size:.86rem;color:var(--muted);margin-bottom:8px">Indicators that tie separate records together:</div>
+        <div class="wrap">${bridges.map(x=>`<button class="ent" data-k="${x.e.k}" data-do="pivot" data-v="${esc(x.e.id)}">
+          <u>${x.e.k}</u><s>${esc(x.e.v)}</s><i style="font-style:normal;font-size:.72rem;color:var(--dim)">${x.e.items.length} recs${x.hosts.size>1?' · '+x.hosts.size+' hosts':''}</i></button>`).join('')}</div>`:''}
+        ${lonely?`<div class="qrow" style="margin-top:10px"><span class="mk">·</span><span>${lonely} record${lonely===1?'':'s'} share no indicator with anything else</span></div>`:''}
+      </div>`;})()}
+    ${(unparsed||untagged)?`<div class="panel"><h5>Loose ends</h5>
+      ${unparsed?`<div class="qrow"><span class="mk">⚠</span><span>${unparsed} record${unparsed===1?'':'s'} with a timestamp that couldn't be read</span></div>`:''}
+      ${untagged?`<div class="qrow"><span class="mk">·</span><span>${untagged} record${untagged===1?'':'s'} with no tags</span></div>`:''}
+    </div>`:''}
+    <div class="panel"><h5>Backup</h5>
+      <div style="font-size:.9rem;color:var(--muted);margin-bottom:10px">${backupLine()}</div>
+      <button class="btn go" data-do="x-all">Download everything (.json)</button></div>
+  </div>`;
+}
+function backupLine(){
+  const last=DB.lastExport;
+  if(!last) return 'You have never exported this data. It lives only in this browser.';
+  const since=DB.items.filter(i=>i.updated>last).length;
+  return since? since+' record'+(since===1?'':'s')+' changed since your last export ('+fmtStamped(last)+').'
+              : 'Last export '+fmtStamped(last)+' — nothing changed since.';
+}
+
 function renderMid(){
   const el=$('mid');
   if(UI.view==='export'){ el.innerHTML=exportHTML(); return; }
+  if(UI.view==='overview'){ el.innerHTML=overviewHTML(); return; }
   if(UI.view==='indicators'){ el.innerHTML=pivotBar()+indicatorsHTML(); return; }
   const all=caseItems();
   if(!all.length){ el.innerHTML=`<div class="empty"><b>Empty case</b>Press <kbd>N</kbd> and paste the first thing you find. Nothing is required except the text.</div>`; return; }
-  const list=sortItems(shown());
+  const list=visible();
   if(!list.length){ el.innerHTML=pivotBar()+`<div class="empty"><b>Nothing matches</b>Clear a filter in the left rail, or empty the search box.</div>`; return; }
+  /* Windowing: rendering thousands of rows costs seconds and megabytes of
+     DOM. Show a slice, and grow it on demand or when selection needs it. */
+  const selAt=list.findIndex(x=>x.id===UI.sel);
+  if(selAt>=0&&selAt>=UI.window) UI.window=Math.ceil((selAt+1)/PAGE)*PAGE;
+  const slice=list.slice(0,UI.window);
   let h=pivotBar(),lastDay=null,prev=null;
-  for(const it of list){
+  for(const it of slice){
     if(it.ts){
       const d=fmtDay(it.ts);
       if(d!==lastDay){ h+=`<div class="daymark">${esc(d)}<s>${esc(zoneAbbr(it.ts,dispTZ()))}</s></div>`; lastDay=d; prev=null; }
@@ -743,11 +906,13 @@ function renderMid(){
     } else if(lastDay!=='∅'){ h+=`<div class="daymark">No timestamp</div>`; lastDay='∅'; prev=null; }
     h+=rowHTML(it);
   }
+  if(list.length>slice.length)
+    h+=`<div style="padding:16px 13px"><button class="btn" data-do="more">Show ${Math.min(PAGE,list.length-slice.length)} more · ${list.length-slice.length} hidden</button></div>`;
   el.innerHTML=h;
 }
 
 function indicatorsHTML(){
-  const idx=entIndex(shown());
+  const idx=anyFilter()?entIndex(visible()):derived().ents;
   const rows=[...idx.values()].sort((a,b)=>b.items.length-a.items.length||KINDS.indexOf(a.k)-KINDS.indexOf(b.k)||a.v.localeCompare(b.v));
   if(!rows.length) return `<div class="empty"><b>No indicators yet</b>Paste raw log lines into the capture box — addresses, hashes, paths and accounts get picked up on their own.</div>`;
   const max=rows[0].items.length;
@@ -766,7 +931,7 @@ function indicatorsHTML(){
 /* ---------- detail pane ---------- */
 function renderDetail(){
   const el=$('det');
-  if(UI.view==='export'){ el.innerHTML=''; return; }
+  if(UI.view==='export'||UI.view==='overview'){ el.innerHTML=''; return; }
   if(UI.selKind==='ent'&&UI.sel) return renderEntDetail(el);
   const it=UI.selKind==='item'&&UI.sel?byId(UI.sel):null;
   if(!it){
@@ -800,6 +965,10 @@ function renderDetail(){
         <div class="fld"><label>Host</label><input id="dHost" value="${esc(it.host)}"></div>
       </div>
       <div class="fld"><label>Tags</label><input id="dTags" value="${esc(it.tags.join(', '))}" placeholder="comma separated"></div>
+      ${it.type==='lead'?`<div class="fld"><label>Answer ${it.answer?'✔':''}</label>
+        <input id="dAnswer" value="${esc(it.answer)}" placeholder="the flag, or what you concluded"
+        style="${it.answer?'border-color:var(--good)':''}"></div>
+        <div class="note">Filling this in marks the question answered.</div>`:''}
 
       <div class="sect"><div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
         <span class="eyebrow" style="flex:1">Indicators (${it.ents.length})</span>
@@ -815,10 +984,23 @@ function renderDetail(){
       </div>
 
       <div class="sect"><div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-        <span class="eyebrow" style="flex:1">Linked (${rel.length})</span>
+        <span class="eyebrow" style="flex:1">Linked by hand (${rel.length})</span>
         <button class="btn" data-do="linkpick" data-id="${it.id}">Link</button></div>
-        ${rel.length?rel.map(r=>`<button class="lnk" data-do="sel" data-id="${r.id}"><span>${esc(r.title||'untitled')}</span><small>${r.ts?fmtClock(r.ts):'—'}</small></button>`).join(''):'<div style="color:var(--dim);font-size:12px">nothing linked yet</div>'}
+        ${rel.length?rel.map(r=>`<button class="lnk" data-do="sel" data-id="${r.id}"><span>${esc(r.title||'untitled')}</span><small>${r.ts?fmtClock(r.ts):'—'}</small></button>`).join(''):'<div style="color:var(--muted);font-size:.86rem">nothing linked yet</div>'}
       </div>
+
+      ${(()=>{const sh=sharesWith(it,6);
+        if(!sh.length) return '<div class="sect"><span class="eyebrow">Shares indicators with</span><div style="color:var(--muted);font-size:.86rem;margin-top:8px">Nothing else in this case mentions any of these indicators yet.</div></div>';
+        return `<div class="sect"><span class="eyebrow">Shares indicators with (${sh.length})</span>
+        <div style="margin-top:8px">${sh.map(x=>`
+          <button class="lnk" data-do="sel" data-id="${x.it.id}" style="flex-wrap:wrap">
+            <span>${esc(x.it.title||'untitled')}</span>
+            <small>${x.it.ts?fmtClock(x.it.ts):'—'}${x.it.host?' · '+esc(x.it.host):''}</small>
+            <span style="flex:1 1 100%;display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">
+              ${x.shared.slice(0,4).map(id=>{const[k,...r]=id.split(':');
+                return `<span class="tagx" style="font-family:var(--mono);font-size:.72rem">${esc(r.join(':'))}</span>`;}).join('')}
+              ${x.shared.length>4?`<span class="tagx">+${x.shared.length-4}</span>`:''}
+            </span></button>`).join('')}</div></div>`;})()}
       <div class="note" style="margin-top:12px">Edits save as you type.</div>
     </div>`;
 }
@@ -826,6 +1008,25 @@ function relatedTo(it){
   const out=(it.links||[]).map(byId).filter(Boolean);
   for(const x of caseItems()) if(x.id!==it.id&&(x.links||[]).includes(it.id)&&!out.some(o=>o.id===x.id)) out.push(x);
   return out;
+}
+/* Records that share indicators with this one. This is the correlation you
+   used to do by eye: same IP, same host, same file, somewhere else. */
+function sharesWith(it,limit){
+  const mine=new Set(it.ents.map(e=>e.k+':'+e.v));
+  if(!mine.size) return [];
+  const linked=new Set([...(it.links||[]),...caseItems().filter(x=>(x.links||[]).includes(it.id)).map(x=>x.id)]);
+  const idx=derived().ents, score=new Map();
+  for(const id of mine){
+    const e=idx.get(id); if(!e) continue;
+    for(const other of e.items){
+      if(other.id===it.id||linked.has(other.id)) continue;
+      if(!score.has(other.id)) score.set(other.id,{it:other,shared:[]});
+      score.get(other.id).shared.push(id);
+    }
+  }
+  return [...score.values()]
+    .sort((a,b)=>b.shared.length-a.shared.length||(a.it.ts||0)-(b.it.ts||0))
+    .slice(0,limit||6);
 }
 function renderEntDetail(el){
   const [k,...r]=UI.sel.split(':'); const v=r.join(':');
@@ -846,15 +1047,25 @@ function renderEntDetail(el){
         <span class="tagx">${hits.length} record${hits.length===1?'':'s'}</span>
         ${hosts.length?`<span class="tagx">${hosts.length} host${hosts.length===1?'':'s'}</span>`:''}
         ${timed.length?`<span class="tagx">first ${esc(fmtClock(timed[0].ts))}</span>`:''}
+        ${timed.length>1?`<span class="tagx">last ${esc(fmtClock(timed[timed.length-1].ts))}</span>`:''}
+        ${timed.length>1?`<span class="tagx">over ${esc(fmtGap(timed[timed.length-1].ts-timed[0].ts))}</span>`:''}
       </div>
+      ${hosts.length>1?`<div class="note" style="margin:-4px 0 12px">Touches ${hosts.length} hosts — ${esc(hosts.join(' → '))}</div>`:''}
       ${hosts.length?`<div class="fld"><label>Hosts</label><div class="wrap">${hosts.map(x=>`<span class="tagx">${esc(x)}</span>`).join('')}</div></div>`:''}
       ${srcs.length?`<div class="fld"><label>Sources</label><div class="wrap">${srcs.map(x=>`<span class="tagx">${esc(x)}</span>`).join('')}</div></div>`:''}
       <div class="sect"><span class="eyebrow">Seen alongside</span>
         <div class="wrap" style="margin-top:8px">${top.length?top.map(([id,n])=>{const [ck,...cr]=id.split(':');
           return `<button class="ent" data-k="${ck}" data-do="selent" data-v="${esc(id)}"><u>${ck}</u><s>${esc(cr.join(':'))}</s><i style="font-style:normal;color:var(--dim);font-size:10px">×${n}</i></button>`;}).join(''):'<span style="color:var(--dim);font-size:12px">nothing else co-occurs</span>'}</div>
       </div>
-      <div class="sect"><span class="eyebrow">Records</span>
-        <div style="margin-top:8px">${hits.map(i=>`<button class="lnk" data-do="sel" data-id="${i.id}"><span>${esc(i.title||'untitled')}</span><small>${i.ts?fmtClock(i.ts):'—'}</small></button>`).join('')}</div>
+      <div class="sect"><span class="eyebrow">Where it appears</span>
+        <div style="margin-top:8px">${(()=>{
+          let last=null,out='';
+          for(const i of hits){
+            if(i.host&&i.host!==last){ out+=`<div style="font-size:.8rem;color:var(--muted);margin:8px 0 4px;font-weight:700">${esc(i.host)}</div>`; last=i.host; }
+            out+=`<button class="lnk" data-do="sel" data-id="${i.id}"><span>${esc(i.title||'untitled')}</span><small>${i.ts?fmtClock(i.ts):'—'}</small></button>`;
+          }
+          return out;
+        })()}</div>
       </div>
     </div>`;
 }
@@ -868,7 +1079,10 @@ function exportHTML(){
     <button class="btn" data-do="x-json">This case .json</button>
     <button class="btn" data-do="x-all">Everything .json</button>
     <button class="btn" data-do="x-import">Import .json</button>
-  </div><div class="pre">${esc(buildReport())}</div>
+    <button class="btn" data-do="copyioc">Copy IOCs</button>
+    <button class="btn" data-do="copyiocd">Copy IOCs defanged</button>
+  </div>
+  <div class="note" style="margin:-6px 0 12px">${backupLine()}</div><div class="pre">${esc(buildReport())}</div>
   <p style="color:var(--dim);font-size:12px;margin-top:10px">Whole case, filters ignored. Saves to your downloads — nothing leaves this browser. The JSON is the complete copy and is plain readable text.</p></div>`;
 }
 
@@ -886,6 +1100,40 @@ function openCapture(){
   UI.capOpen=true; renderCapture();
   const b=$('capBody'); if(b) b.focus();
 }
+/* Split a pasted block into one record per line. If a line begins with
+   something time-shaped, that becomes the record's timestamp. */
+const LEADING_TS=/^\s*(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?|[A-Za-z]{3}\s+\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?|\d{1,2}\/\d{1,2}\/\d{4}[ ,]+\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AaPp][Mm])?|\d{10,13}|\d{1,2}:\d{2}:\d{2})\s*[-|,\]]?\s*/;
+function splitCapture(){
+  stash();
+  const raw=draft.body;
+  const lines=raw.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(!lines.length){ toast('Nothing to split'); return; }
+  if(lines.length===1){ return saveCapture(); }
+  const zone=draft.zone||srcTZ();
+  const tags=draft.tags.split(',').map(s=>s.trim()).filter(Boolean);
+  const made=[];
+  for(const line of lines){
+    const m=line.match(LEADING_TS);
+    const tsRaw=m?m[1]:draft.time.trim();
+    const it=normalize({
+      caseId:DB.active,type:draft.type,title:titleFrom(line),body:line,
+      tsRaw,tsZone:tsRaw?(carriesZone(tsRaw)?'explicit':zone):'',ts:parseTime(tsRaw,zone),
+      source:draft.src.trim(),host:draft.host.trim(),tags:tags.slice(),ents:extract(line)
+    });
+    DB.items.push(it); made.push(it);
+  }
+  draft.body=''; draft.time='';
+  const timed=made.filter(i=>i.ts).length;
+  UI.sel=made[0].id; UI.selKind='item';
+  markDirty(); renderCapture(); renderLight(); renderDetail();
+  if($('capBody')) $('capBody').focus();
+  toast(made.length+' records added'+(timed?' · '+timed+' timestamped':''),'Undo all',()=>{
+    const ids=new Set(made.map(m=>m.id));
+    DB.items=DB.items.filter(x=>!ids.has(x.id));
+    deselect(); markDirty(); renderAll();
+  });
+}
+
 function saveCapture(){
   stash();
   const body=draft.body.trim();
@@ -924,6 +1172,7 @@ function applyEdits(){
   it.source=$('dSrc').value.trim();
   it.host=$('dHost').value.trim();
   it.tags=$('dTags').value.split(',').map(s=>s.trim()).filter(Boolean);
+  if($('dAnswer')) it.answer=$('dAnswer').value;
   it.updated=Date.now();
   markDirty(); renderLight();
   const n=document.querySelector('#det .note');
@@ -931,7 +1180,15 @@ function applyEdits(){
 }
 function select(id,kind){
   UI.sel=id; UI.selKind=kind||'item';
-  renderMid(); renderDetail();
+  /* Swapping one attribute beats rebuilding the whole list. Fall back to a
+     full render only when the target isn't currently on screen. */
+  const target=(kind==='ent')?null:document.querySelector('.row[data-id="'+id+'"]');
+  if(target){
+    const cur=document.querySelector('.row[aria-selected="true"]');
+    if(cur) cur.setAttribute('aria-selected','false');
+    target.setAttribute('aria-selected','true');
+  } else renderMid();
+  renderDetail();
   if(window.innerWidth<=900) $('det').classList.add('up');
   const r=document.querySelector(`.row[data-id="${id}"]`);
   if(r&&r.scrollIntoView) r.scrollIntoView({block:'nearest'});
@@ -946,7 +1203,7 @@ function removeItem(id){
   toast('Deleted','Undo',()=>{ DB.items.push(killed); killed=null; markDirty(); renderAll(); });
 }
 function moveSel(dir){
-  const list=sortItems(shown()); if(!list.length) return;
+  const list=visible(); if(!list.length) return;
   const i=list.findIndex(x=>x.id===UI.sel);
   const n=i<0?(dir>0?0:list.length-1):Math.max(0,Math.min(list.length-1,i+dir));
   select(list[n].id,'item');
@@ -1020,24 +1277,109 @@ function linkDlg(id){
     });
   });
 }
+/* ---------- command palette ---------- */
+function paletteItems(){
+  const out=[];
+  const go=(label,hint,fn,group)=>out.push({label,hint,fn,group});
+  go('Record something','N',()=>openCapture(),'Do');
+  go('Overview','1',()=>{UI.view='overview';renderAll();},'Go');
+  go('Timeline','2',()=>{UI.view='timeline';renderAll();},'Go');
+  go('Indicators','3',()=>{UI.view='indicators';renderAll();},'Go');
+  go('Export / backup','4',()=>{UI.view='export';renderAll();},'Go');
+  go('Clear all filters','',()=>{UI.types.clear();UI.tags.clear();UI.host=UI.source=UI.pivot=null;UI.flagged=false;UI.q='';$('q').value='';renderLight();},'Do');
+  go('Show only flagged','',()=>{UI.flagged=true;UI.view='timeline';renderAll();},'Do');
+  go('Show open questions','',()=>{UI.types=new Set(['lead']);UI.view='timeline';renderAll();},'Do');
+  go('Download everything (.json)','backup',()=>doExport('x-all'),'Do');
+  go('Copy report markdown','',()=>doExport('x-copy'),'Do');
+  go('Copy all indicators (defanged)','',()=>copyIocs(true),'Do');
+  go('New case','',()=>caseDlg(true),'Do');
+  go('Time zones','',()=>zoneDlg(),'Do');
+  go('Theme and text size','',()=>dispDlg(),'Do');
+  go('Shortcuts','?',()=>helpDlg(),'Do');
+  for(const it of sortItems(caseItems()).slice(0,400))
+    out.push({label:it.title||'untitled',hint:(it.host||it.source||typeLabel(it.type)),fn:()=>{UI.view='timeline';renderAll();select(it.id,'item');},group:'Records'});
+  const idx=entIndex(caseItems());
+  for(const e of [...idx.values()].sort((a,b)=>b.items.length-a.items.length).slice(0,300))
+    out.push({label:e.v,hint:e.k+' · '+e.items.length,fn:()=>{UI.pivot=e.id;UI.view='timeline';renderAll();},group:'Indicators'});
+  return out;
+}
+let palList=[],palAt=0;
+function palette(){
+  openDlg(`<header><h3>Jump to anything</h3><button class="ib" data-do="dclose">✕</button></header>
+    <div class="in" style="padding:12px">
+      <input id="palQ" placeholder="command, record, or indicator…" autofocus
+        style="width:100%;background:var(--sunk);border:1px solid var(--line);border-radius:var(--r);padding:9px 11px;font-size:.95rem">
+      <div id="palL" style="max-height:44vh;overflow-y:auto;margin-top:9px"></div>
+    </div>`,()=>{
+    const all=paletteItems();
+    const score=(x,q)=>{
+      const l=x.label.toLowerCase();
+      if(l===q) return 0;
+      if(l.startsWith(q)) return 1;
+      if(x.group==='Indicators'&&l.includes(q)) return 2;
+      if(l.includes(q)) return 3;
+      return 4;
+    };
+    const paint=()=>{
+      const q=($('palQ').value||'').toLowerCase().trim();
+      let list=q?all.filter(x=>(x.label+' '+x.hint+' '+x.group).toLowerCase().includes(q)):all;
+      if(q) list=list.slice().sort((a,b)=>score(a,q)-score(b,q));
+      palList=list.slice(0,60);
+      if(palAt>=palList.length) palAt=Math.max(0,palList.length-1);
+      $('palL').innerHTML=palList.length?palList.map((x,i)=>
+        `<button class="lnk" data-pal="${i}" style="${i===palAt?'border-color:var(--accent);background:var(--accent-soft)':''}">
+          <small style="min-width:64px;color:var(--dim)">${esc(x.group)}</small>
+          <span>${esc(x.label)}</span><small>${esc(x.hint||'')}</small></button>`).join('')
+        :'<div style="padding:10px;color:var(--muted);font-size:.88rem">Nothing matches.</div>';
+    };
+    palAt=0; paint();
+    $('palQ').addEventListener('input',()=>{palAt=0;paint();});
+    $('palQ').addEventListener('keydown',ev=>{
+      if(ev.key==='ArrowDown'){ev.preventDefault();palAt=Math.min(palList.length-1,palAt+1);paint();}
+      else if(ev.key==='ArrowUp'){ev.preventDefault();palAt=Math.max(0,palAt-1);paint();}
+      else if(ev.key==='Enter'){ev.preventDefault();const x=palList[palAt];if(x){closeDlg();x.fn();}}
+    });
+    $('palL').addEventListener('click',ev=>{
+      const b=ev.target.closest('[data-pal]'); if(!b) return;
+      const x=palList[+b.dataset.pal]; if(x){closeDlg();x.fn();}
+    });
+  });
+}
+function copyIocs(defang){
+  const idx=entIndex(caseItems());
+  const lines=[...idx.values()].sort((a,b)=>KINDS.indexOf(a.k)-KINDS.indexOf(b.k)||a.v.localeCompare(b.v))
+    .map(e=>defang?fang(e.v):e.v);
+  if(!lines.length) return toast('No indicators yet');
+  const txt=lines.join('\n');
+  if(navigator.clipboard&&navigator.clipboard.writeText)
+    navigator.clipboard.writeText(txt).then(()=>toast(lines.length+' indicators copied'+(defang?' (defanged)':''))).catch(()=>toast('Clipboard blocked'));
+  else toast('Clipboard unavailable');
+}
+const fang=v=>String(v).replace(/\./g,'[.]').replace(/^http(s?):\/\//i,'hxxp$1[://]').replace(/@/g,'[@]');
+
 function helpDlg(){
   openDlg(`<header><h3>Shortcuts</h3><button class="ib" data-do="dclose">✕</button></header>
     <div class="in">
       <div class="kbdgrid">
+        <kbd>Ctrl</kbd>+<kbd>K</kbd><span>Jump to any record, indicator, or command</span>
         <kbd>n</kbd><span>Open the capture box</span>
-        <kbd>Ctrl</kbd><span>+ <kbd>Enter</kbd> — record it</span>
+        <kbd>Ctrl</kbd>+<kbd>Enter</kbd><span>Record it</span>
         <kbd>/</kbd><span>Search</span>
         <kbd>j</kbd> <kbd>k</kbd><span>Next / previous record</span>
         <kbd>f</kbd><span>Flag the selected record</span>
-        <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd><span>Timeline · Indicators · Export</span>
+        <kbd>1</kbd>–<kbd>4</kbd><span>Overview · Timeline · Indicators · Export</span>
         <kbd>Esc</kbd><span>Close a dialog, drop a pivot, or deselect</span>
       </div>
+      <div class="sect"><span class="eyebrow">Pasting a block of log</span>
+      <p style="font-size:.9rem;color:var(--muted);margin:8px 0 0">Paste many lines at once and hit <b>Split lines</b> — you get one record per line, and any line starting with a timestamp gets it read automatically.</p></div>
       <div class="sect"><span class="eyebrow">How it works</span>
       <p style="font-size:12.5px;color:var(--muted);margin:8px 0">Paste raw text. Addresses, hashes, MACs, filenames, paths, registry keys, accounts and CVEs are pulled out for you, defanged forms included.</p>
       <p style="font-size:12.5px;color:var(--muted);margin:0 0 8px">Click an indicator to pivot: every record touching it, plus what keeps appearing beside it.</p>
       <p style="font-size:12.5px;color:var(--muted);margin:0">Times are stored as real instants and shown in one zone (top bar). A timestamp with its own offset is trusted; one without is read in the zone you say the log came from.</p></div>
       <div class="sect"><span class="eyebrow">Your data</span>
       <p style="font-size:12.5px;color:var(--muted);margin:8px 0 0">Everything is in this browser only. Clearing site data wipes it, so export JSON from the Export tab whenever you'd normally save.</p></div>
+      <div class="sect"><span class="eyebrow">Working with someone else</span>
+      <p style="font-size:.9rem;color:var(--muted);margin:8px 0 0">There's no server, so sharing is a file handoff: export <b>This case .json</b>, send it, they hit Import and choose <b>Merge</b>. Records you both have are reconciled by which was edited last, the same log line pasted by two people is recognised as one, and links survive on both sides. Running the same import twice changes nothing, so you can swap files as often as you like.</p></div>
     </div>
     <footer><button class="btn" data-do="dclose">Close</button></footer>`);
 }
@@ -1055,8 +1397,11 @@ function buildReport(){
   if(f.length){ L.push('## What I worked out\n');
     for(const x of f){ L.push('- **'+(x.title||'untitled')+'**'); if(x.body) L.push('  '+x.body.split('\n').join('\n  ')); } L.push(''); }
   const l=all.filter(i=>i.type==='lead');
-  if(l.length){ L.push('## Still to check\n');
-    for(const x of l) L.push('- [ ] '+(x.title||'untitled')+(x.body?' — '+x.body.split('\n')[0]:'')); L.push(''); }
+  const answered=l.filter(x=>x.answer), openq=l.filter(x=>!x.answer);
+  if(answered.length){ L.push('## Answers\n');
+    for(const x of answered) L.push('- **'+(x.title||'untitled')+'** → `'+x.answer+'`'); L.push(''); }
+  if(openq.length){ L.push('## Still to check\n');
+    for(const x of openq) L.push('- [ ] '+(x.title||'untitled')+(x.body?' — '+x.body.split('\n')[0]:'')); L.push(''); }
   const t=all.filter(i=>i.ts);
   if(t.length){ L.push('## Timeline\n');
     L.push('| When ('+zoneAbbr(Date.now(),dispTZ())+') | Host | From | What | As logged |');
@@ -1085,7 +1430,7 @@ function download(name,text,mime){
     const b=new Blob([text],{type:mime||'text/plain;charset=utf-8'});
     const u=URL.createObjectURL(b); const a=document.createElement('a');
     a.href=u; a.download=name; document.body.appendChild(a); a.click();
-    setTimeout(()=>{URL.revokeObjectURL(u);a.remove();},120);
+    setTimeout(()=>{ try{ URL.revokeObjectURL(u); }catch(e){} a.remove(); },120);
     toast('Saved '+name);
   }catch(e){ toast('Download blocked by the browser'); }
 }
@@ -1122,9 +1467,80 @@ function doExport(kind){
     }
     return download(base+'-indicators.csv',rows.map(r=>r.map(cell).join(',')).join('\n'),'text/csv');
   }
-  if(kind==='x-json') return download(base+'.json',JSON.stringify({v:1,tz:DB.tz,cases:[c],items:caseItems()},null,2),'application/json');
-  if(kind==='x-all') return download('casefile-all-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(DB,null,2),'application/json');
+  if(kind==='x-json'){ DB.lastExport=Date.now(); markDirty(); return download(base+'.json',JSON.stringify({v:1,tz:DB.tz,cases:[c],items:caseItems()},null,2),'application/json'); }
+  if(kind==='x-all'){ DB.lastExport=Date.now(); markDirty(); return download('casefile-all-'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(DB,null,2),'application/json'); }
 }
+/* Import modes:
+   merge   — same case id (or same name) absorbs incoming records; identical
+             ids reconcile by `updated`, and genuinely new records are added.
+   copy    — always land as a separate case, nothing touched.
+   A record is "the same" if ids match, or if body+timestamp match exactly
+   (which is what happens when two people paste the same log line). */
+const fingerprint=it=>[(it.body||'').trim(),it.tsRaw||'',it.type].join('\u0001');
+
+function mergeImport(data,mode){
+  const report={cases:0,added:0,updated:0,skipped:0};
+  for(const inc of data.cases){
+    let target=null;
+    if(mode==='merge')
+      target=DB.cases.find(c=>c.id===inc.id)||DB.cases.find(c=>c.name.trim().toLowerCase()===String(inc.name||'').trim().toLowerCase());
+    if(!target){
+      target={...inc,id:DB.cases.some(x=>x.id===inc.id)?uid():inc.id};
+      if(mode!=='merge') target.name=(inc.name||'Imported')+' (imported)';
+      DB.cases.push(target); report.cases++;
+    }
+    const mine=DB.items.filter(i=>i.caseId===target.id);
+    const byIdMap=new Map(mine.map(i=>[i.id,i]));
+    const byFp=new Map(mine.map(i=>[fingerprint(i),i]));
+    const idmap=new Map();
+    for(const raw of data.items.filter(i=>i.caseId===inc.id)){
+      const inb=normalize(raw);
+      const hit=(mode==='merge')?(byIdMap.get(inb.id)||byFp.get(fingerprint(inb))):null;
+      if(hit){
+        idmap.set(raw.id,hit.id);
+        if((inb.updated||0)>(hit.updated||0)){
+          Object.assign(hit,inb,{id:hit.id,caseId:target.id,links:hit.links});
+          hit._hay=undefined; report.updated++;
+        } else report.skipped++;
+      }else{
+        const nid=DB.items.some(x=>x.id===inb.id)?uid():inb.id;
+        idmap.set(raw.id,nid);
+        DB.items.push({...inb,id:nid,caseId:target.id});
+        byIdMap.set(nid,inb); byFp.set(fingerprint(inb),inb);
+        report.added++;
+      }
+    }
+    // remap links now that every incoming id has a local counterpart
+    for(const raw of data.items.filter(i=>i.caseId===inc.id)){
+      const local=DB.items.find(x=>x.id===idmap.get(raw.id));
+      if(!local||!raw.links||!raw.links.length) continue;
+      const mapped=raw.links.map(l=>idmap.get(l)).filter(Boolean);
+      local.links=[...new Set([...(local.links||[]),...mapped])];
+    }
+    if(!DB.cases.some(c=>c.id===DB.active)) DB.active=target.id;
+    if(mode!=='merge') DB.active=target.id;
+  }
+  return report;
+}
+function importDlg(data){
+  const names=data.cases.map(c=>c.name).join(', ');
+  const clash=data.cases.some(c=>DB.cases.some(x=>x.id===c.id||x.name.trim().toLowerCase()===String(c.name||'').trim().toLowerCase()));
+  openDlg(`<header><h3>Import</h3><button class="ib" data-do="dclose">✕</button></header>
+    <div class="in">
+      <p style="margin:0 0 12px;font-size:.92rem">Found <b>${data.items.length}</b> record${data.items.length===1?'':'s'} in <b>${esc(names)}</b>.</p>
+      ${clash?`<p class="note" style="margin:0 0 12px">You already have a case with that name — merging will fold this into it.</p>`:''}
+      <div class="fld"><label>How should this land?</label>
+        <div class="seg" id="segImp">
+          <button data-do="impmode" data-v="merge" aria-pressed="true">Merge</button>
+          <button data-do="impmode" data-v="copy" aria-pressed="false">Keep separate</button>
+        </div></div>
+      <div class="note" id="impNote">Restores into the case you already have. Records you kept are untouched; newer versions win. Safe to run twice.</div>
+    </div>
+    <footer><button class="btn go" data-do="impgo">Import</button><button class="btn" data-do="dclose">Cancel</button></footer>`);
+  pendingImport=data; importMode='merge';
+}
+let pendingImport=null,importMode='merge';
+
 function doImport(){
   const inp=document.createElement('input'); inp.type='file'; inp.accept='.json,application/json';
   inp.onchange=()=>{
@@ -1133,20 +1549,8 @@ function doImport(){
     r.onload=()=>{
       let data; try{ data=JSON.parse(r.result);}catch(e){ toast("That file isn't valid JSON"); return; }
       if(!data||!Array.isArray(data.cases)||!Array.isArray(data.items)){ toast('No Casefile data in that file'); return; }
-      const cmap=new Map();
-      for(const c of data.cases){
-        const nid=DB.cases.some(x=>x.id===c.id)?uid():c.id;
-        cmap.set(c.id,nid);
-        DB.cases.push({...c,id:nid,name:c.name+(nid!==c.id?' (imported)':'')});
-      }
-      const imap=new Map();
-      for(const it of data.items) imap.set(it.id,DB.items.some(x=>x.id===it.id)?uid():it.id);
-      for(const it of data.items)
-        DB.items.push({...normalize(it),id:imap.get(it.id),caseId:cmap.get(it.caseId)||DB.active,
-                       links:(it.links||[]).map(l=>imap.get(l)||l)});
-      if(data.cases.length) DB.active=cmap.get(data.cases[0].id);
-      deselect(); markDirty(); renderAll();
-      toast('Imported '+data.items.length+' records');
+      if(!data.cases.length){ toast('That file has no cases in it'); return; }
+      importDlg(data);
     };
     r.onerror=()=>toast("Couldn't read that file");
     r.readAsText(f);
@@ -1166,22 +1570,23 @@ document.addEventListener('click',e=>{
   if(d==='capsave') return saveCapture();
   if(d==='capnow'){ $('capTime').value=fmtFull(Date.now()); $('capZone').value=dispTZ(); stash(); return; }
 
-  if(d==='ftype'){ UI.types.has(v)?UI.types.delete(v):UI.types.add(v); return renderLight(); }
-  if(d==='ftag'){ UI.tags.has(v)?UI.tags.delete(v):UI.tags.add(v); return renderLight(); }
-  if(d==='fflag'){ UI.flagged=!UI.flagged; return renderLight(); }
-  if(d==='fhost'){ UI.host=UI.host===v?null:v; return renderLight(); }
-  if(d==='fsource'){ UI.source=UI.source===v?null:v; return renderLight(); }
+  if(d==='ftype'){ UI.types.has(v)?UI.types.delete(v):UI.types.add(v); return refilter(); }
+  if(d==='ftag'){ UI.tags.has(v)?UI.tags.delete(v):UI.tags.add(v); return refilter(); }
+  if(d==='fflag'){ UI.flagged=!UI.flagged; return refilter(); }
+  if(d==='fhost'){ UI.host=UI.host===v?null:v; return refilter(); }
+  if(d==='fsource'){ UI.source=UI.source===v?null:v; return refilter(); }
   if(d==='clearf'){
     UI.types.clear(); UI.tags.clear(); UI.host=UI.source=UI.pivot=null; UI.flagged=false; UI.q=''; $('q').value='';
-    return renderLight();
+    return refilter();
   }
   if(d==='pivot'){
     e.stopPropagation();
     UI.pivot=UI.pivot===v?null:v;
-    if(UI.view==='export') UI.view='timeline';
+    if(UI.view==='export'||UI.view==='overview') UI.view='timeline';
+    UI.window=PAGE;
     return renderAll();
   }
-  if(d==='pivotoff'){ UI.pivot=null; return renderLight(); }
+  if(d==='pivotoff'){ UI.pivot=null; return refilter(); }
 
   if(d==='sel'){ return select(id,'item'); }
   if(d==='selent'){ return select(v,'ent'); }
@@ -1222,6 +1627,38 @@ document.addEventListener('click',e=>{
     closeDlg(); markDirty(); renderAll();
     return toast(n+' timestamp'+(n===1?'':'s')+' re-read as '+shortZone(z));
   }
+  if(d==='impmode'){
+    importMode=v;
+    document.querySelectorAll('#segImp button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.v===v)));
+    $('impNote').textContent = v==='merge'
+      ? 'Restores into the case you already have. Records you kept are untouched; newer versions win. Safe to run twice.'
+      : 'Opens as a separate case so you can compare. Nothing already here changes.';
+    return;
+  }
+  if(d==='impgo'){
+    if(!pendingImport) return closeDlg();
+    const r=mergeImport(pendingImport,importMode);
+    pendingImport=null; closeDlg(); deselect(); markDirty(); renderAll();
+    toast(r.added+' added · '+r.updated+' updated · '+r.skipped+' already had');
+    return;
+  }
+  if(d==='more'){ UI.window+=PAGE; return renderMid(); }
+  if(d==='peek'){
+    const e=derived().ents.get(v); if(!e) return;
+    const hosts=[...new Set(e.items.map(i=>i.host).filter(Boolean))];
+    const timed=e.items.filter(i=>i.ts).sort((a,b)=>a.ts-b.ts);
+    toast(v.split(':').slice(1).join(':')+' — '+e.items.length+' record'+(e.items.length===1?'':'s')
+      +(hosts.length?' on '+hosts.join(', '):'')+(timed.length?' · first '+fmtClock(timed[0].ts):''),
+      'Show',()=>{ UI.pivot=v; UI.view='timeline'; renderAll(); });
+    return;
+  }
+  if(d==='capsplit') return splitCapture();
+  if(d==='ovall'){ UI.view='timeline'; return renderAll(); }
+  if(d==='ovind'){ UI.view='indicators'; return renderAll(); }
+  if(d==='ovopen'){ UI.types=new Set(['lead']); UI.view='timeline'; return renderAll(); }
+  if(d==='ovflag'){ UI.flagged=true; UI.view='timeline'; return renderAll(); }
+  if(d==='copyioc') return copyIocs(false);
+  if(d==='copyiocd') return copyIocs(true);
   if(d==='settheme'){ DB.disp.theme=v; applyDisplay(); markDirty(); dispDlg(); return; }
   if(d==='setsize'){ DB.disp.size=v; applyDisplay(); markDirty(); dispDlg(); return; }
   if(d==='x-import') return doImport();
@@ -1233,12 +1670,13 @@ document.addEventListener('input',e=>{
   const id=e.target.id;
   if(id==='capBody'){ draft.body=e.target.value; renderFound(); return; }
   if(e.target.closest('.capfields')){ stash(); return; }
-  if(e.target.closest('#det')&&/^d(Title|Body|Time|Src|Host|Tags)$/.test(id)){
+  if(e.target.closest('#det')&&/^d(Title|Body|Time|Src|Host|Tags|Answer)$/.test(id)){
     clearTimeout(editT); editT=setTimeout(applyEdits,350); return;
   }
 });
 document.addEventListener('change',e=>{
-  if(/^d(Type|Zone)$/.test(e.target.id)) applyEdits();
+  if(e.target.id==='dType'){ applyEdits(); renderDetail(); return; }
+  if(e.target.id==='dZone') applyEdits();
 });
 
 $('scrim').addEventListener('mousedown',e=>{ if(e.target.id==='scrim') closeDlg(); });
@@ -1247,12 +1685,15 @@ $('caseNew').addEventListener('click',()=>caseDlg(true));
 $('caseCog').addEventListener('click',()=>caseDlg(false));
 $('zoneBtn').addEventListener('click',zoneDlg);
 $('dispBtn').addEventListener('click',dispDlg);
+$('palBtn').addEventListener('click',palette);
+$('palBtn').style.fontSize='.78rem';
+$('palBtn').style.fontWeight='700';
 $('helpBtn').addEventListener('click',helpDlg);
 $('railBtn').addEventListener('click',()=>$('rail').classList.toggle('up'));
-$('qClr').addEventListener('click',()=>{ UI.q=''; $('q').value=''; renderLight(); $('q').focus(); });
+$('qClr').addEventListener('click',()=>{ UI.q=''; $('q').value=''; refilter(); $('q').focus(); });
 
 let qT=null;
-$('q').addEventListener('input',e=>{ clearTimeout(qT); qT=setTimeout(()=>{ UI.q=e.target.value.trim(); renderLight(); },120); });
+$('q').addEventListener('input',e=>{ clearTimeout(qT); qT=setTimeout(()=>{ UI.q=e.target.value.trim(); refilter(); },120); });
 $('views').addEventListener('click',e=>{
   const b=e.target.closest('.vb'); if(!b) return;
   UI.view=b.dataset.view; renderAll();
@@ -1267,6 +1708,7 @@ document.addEventListener('keydown',e=>{
     if(UI.sel) return deselect();
     return;
   }
+  if((e.ctrlKey||e.metaKey)&&(e.key==='k'||e.key==='K')){ e.preventDefault(); return palette(); }
   if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){
     e.preventDefault();
     if(UI.capOpen&&$('capBody')) return saveCapture();
@@ -1280,9 +1722,10 @@ document.addEventListener('keydown',e=>{
   if(e.key==='j'){ e.preventDefault(); return moveSel(1); }
   if(e.key==='k'){ e.preventDefault(); return moveSel(-1); }
   if(e.key==='f'&&UI.selKind==='item'&&UI.sel){ const it=byId(UI.sel); if(it){ it.flag=!it.flag; markDirty(); renderLight(); renderDetail(); } return; }
-  if(e.key==='1'){ UI.view='timeline'; return renderAll(); }
-  if(e.key==='2'){ UI.view='indicators'; return renderAll(); }
-  if(e.key==='3'){ UI.view='export'; return renderAll(); }
+  if(e.key==='1'){ UI.view='overview'; return renderAll(); }
+  if(e.key==='2'){ UI.view='timeline'; return renderAll(); }
+  if(e.key==='3'){ UI.view='indicators'; return renderAll(); }
+  if(e.key==='4'){ UI.view='export'; return renderAll(); }
 });
 
 function fit(){ $('railBtn').hidden=window.innerWidth>900; }
